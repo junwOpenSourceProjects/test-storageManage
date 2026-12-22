@@ -1,58 +1,48 @@
+package com.josp.storage;
+
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.MediaType;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
 /**
- * Created by Intellij IDEA.
- * Project:st-storageManage
- * Package:PACKAGE_NAME
+ * 库存 REST 接口
  *
- * @author liujiajun_junw
- * @Date 2024-05-09-59  星期一
- * @Description
- */
-/**
  * @author yuhao.wang
  */
 @RestController
 public class StockController {
 
-	@Autowired
-	private StockService stockService;
+    private final StockService stockService;
+    private final String keyPrefix;
 
-	@RequestMapping(value = "stock", produces = MediaType.APPLICATION_JSON_UTF8_VALUE)
-	public Object stock() {
-		// 商品ID
-		long commodityId = 1;
-		// 库存ID
-		String redisKey = "redis_key:stock:" + commodityId;
-		long stock = stockService.stock(redisKey, 60 * 60, 2, () -> initStock(commodityId));
-		return stock >= 0;
-	}
+    public StockController(StockService stockService,
+                           @Value("${stock.key-prefix:redis_key:stock:}") String keyPrefix) {
+        this.stockService = stockService;
+        this.keyPrefix = keyPrefix;
+    }
 
-	/**
-	 * 获取初始的库存
-	 *
-	 * @return
-	 */
-	private int initStock(long commodityId) {
-		// TODO 这里做一些初始化库存的操作
-		return 1000;
-	}
+    @GetMapping(value = "/stock", produces = MediaType.APPLICATION_JSON_VALUE)
+    public boolean stock(@RequestParam(defaultValue = "1") long commodityId) {
+        String redisKey = keyPrefix + commodityId;
+        long stock = stockService.stock(redisKey, 60 * 60, 2, () -> initStock(commodityId));
+        return stock >= 0;
+    }
 
-	@RequestMapping(value = "getStock", produces = MediaType.APPLICATION_JSON_UTF8_VALUE)
-	public Object getStock() {
-		// 商品ID
-		long commodityId = 1;
-		// 库存ID
-		String redisKey = "redis_key:stock:" + commodityId;
+    private int initStock(long commodityId) {
+        return 1000;
+    }
 
-		return stockService.getStock(redisKey);
-	}
+    @GetMapping(value = "/getStock", produces = MediaType.APPLICATION_JSON_VALUE)
+    public Object getStock(@RequestParam(defaultValue = "1") long commodityId) {
+        String redisKey = keyPrefix + commodityId;
+        return stockService.getStock(redisKey);
+    }
 
-	@RequestMapping(value = "addStock", produces = MediaType.APPLICATION_JSON_UTF8_VALUE)
-	public Object addStock() {
-		// 商品ID
-		long commodityId = 2;
-		// 库存ID
-		String redisKey = "redis_key:stock:" + commodityId;
-
-		return stockService.addStock(redisKey, 2);
-	}
+    @GetMapping(value = "/addStock", produces = MediaType.APPLICATION_JSON_VALUE)
+    public Object addStock(@RequestParam(defaultValue = "2") long commodityId) {
+        String redisKey = keyPrefix + commodityId;
+        return stockService.addStock(redisKey, 2);
+    }
 }

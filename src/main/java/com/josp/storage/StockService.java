@@ -1,201 +1,126 @@
-/**
- * Created by Intellij IDEA.
- * Project:st-storageManage
- * Package:PACKAGE_NAME
- *
- * @author liujiajun_junw
- * @Date 2024-05-09-58  星期一
- * @Description
- */
+package com.josp.storage;
 
-import java.util.ArrayList;
+import org.redisson.api.RedissonClient;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.stereotype.Service;
+import org.springframework.util.Assert;
+
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 /**
- * 扣库存
+ * 扣库存服务：Redis Lua 保证扣减原子性，Redisson 分布式锁保证初始化互斥。
  *
  * @author yuhao.wang
  */
 @Service
 public class StockService {
-	Logger logger = LoggerFactory.getLogger(StockService.class);
 
-	/**
-	 * 不限库存
-	 */
-	public static final long UNINITIALIZED_STOCK = -3L;
+    private static final Logger logger = LoggerFactory.getLogger(StockService.class);
 
-	/**
-	 * Redis 客户端
-	 */
-	@Autowired
-	private RedisTemplate<String, Object> redisTemplate;
+    /** 库存未初始化返回值 */
+    public static final long UNINITIALIZED_STOCK = -3L;
 
-	/**
-	 * 执行扣库存的脚本
-	 */
-	public static final String STOCK_LUA;
+    /** 扣减库存 Lua 脚本：-3 未初始化，-2 库存不足，-1 不限库存，>=0 扣减后剩余库存 */
+    public static final String STOCK_LUA =
+            "if (redis.call('exists', KEYS[1]) == 1) then "
+                    + "local stock = tonumber(redis.call('get', KEYS[1])); "
+                    + "local num = tonumber(ARGV[1]); "
+                    + "if (stock == -1) then return -1; end; "
+                    + "if (stock >= num) then return redis.call('incrby', KEYS[1], 0 - num); end; "
+                    + "return -2; "
+                    + "end; "
+                    + "return -3;";
 
-	static {
-		/**
-		 *
-		 * @desc 扣减库存Lua脚本
-		 * 库存（stock）-1：表示不限库存
-		 * 库存（stock）0：表示没有库存
-		 * 库存（stock）大于0：表示剩余库存
-		 *
-		 * @params 库存key
-		 * @return
-		 *   -3:库存未初始化
-		 *   -2:库存不足
-		 *   -1:不限库存
-		 *   大于等于0:剩余库存（扣减之后剩余的库存）
-		 *      redis缓存的库存(value)是-1表示不限库存，直接返回1
-		 */
-		StringBuilder sb = new StringBuilder();
-		sb.append("if (redis.call('exists', KEYS[1]) == 1) then");
-		sb.append("    local stock = tonumber(redis.call('get', KEYS[1]));");
-		sb.append("    local num = tonumber(ARGV[1]);");
-		sb.append("    if (stock == -1) then");
-		sb.append("        return -1;");
-		sb.append("    end;");
-		sb.append("    if (stock >= num) then");
-		sb.append("        return redis.call('incrby', KEYS[1], 0 - num);");
-		sb.append("    end;");
-		sb.append("    return -2;");
-		sb.append("end;");
-		sb.append("return -3;");
-		STOCK_LUA = sb.toString();
-	}
+    private static final DefaultRedisScript<Long> STOCK_SCRIPT;
 
-	/**
-	 * @param key           库存key
-	 * @param expire        库存有效时间,单位秒
-	 * @param num           扣减数量
-	 * @param stockCallback 初始化库存回调函数
-	 * @return -2:库存不足; -1:不限库存; 大于等于0:扣减库存之后的剩余库存
-	 */
-	public long stock(String key, long expire, int num, IStockCallback stockCallback) {
-		long stock = stock(key, num);
-		// 初始化库存
-		if (stock == UNINITIALIZED_STOCK) {
-			RedisLock redisLock = new RedisLock(redisTemplate, key);
-			try {
-				// 获取锁
-				if (redisLock.tryLock()) {
-					// 双重验证，避免并发时重复回源到数据库
-					stock = stock(key, num);
-					if (stock == UNINITIALIZED_STOCK) {
-						// 获取初始化库存
-						final int initStock = stockCallback.getStock();
-						// 将库存设置到redis
-						redisTemplate.opsForValue().set(key, initStock, expire, TimeUnit.SECONDS);
-						// 调一次扣库存的操作
-						stock = stock(key, num);
-					}
-				}
-			} catch (Exception e) {
-				logger.error(e.getMessage(), e);
-			} finally {
-				redisLock.unlock();
-			}
+    static {
+        STOCK_SCRIPT = new DefaultRedisScript<>();
+        STOCK_SCRIPT.setScriptText(STOCK_LUA);
+        STOCK_SCRIPT.setResultType(Long.class);
+    }
 
-		}
-		return stock;
-	}
+    private final StringRedisTemplate redisTemplate;
+    private final RedissonClient redissonClient;
 
-	/**
-	 * 加库存(还原库存)
-	 *
-	 * @param key    库存key
-	 * @param num    库存数量
-	 * @return
-	 */
-	public long addStock(String key, int num) {
+    public StockService(StringRedisTemplate redisTemplate, RedissonClient redissonClient) {
+        this.redisTemplate = redisTemplate;
+        this.redissonClient = redissonClient;
+    }
 
-		return addStock(key, null, num);
-	}
+    public long stock(String key, long expire, int num, IStockCallback stockCallback) {
+        long stock = stock(key, num);
+        if (stock == UNINITIALIZED_STOCK) {
+            RedisLock redisLock = new RedisLock(redissonClient, key + ":lock");
+            boolean locked = false;
+            try {
+                locked = redisLock.tryLock(5, TimeUnit.SECONDS);
+                if (locked) {
+                    stock = stock(key, num);
+                    if (stock == UNINITIALIZED_STOCK) {
+                        final int initStock = stockCallback.getStock();
+                        redisTemplate.opsForValue().set(key, Integer.toString(initStock), Duration.ofSeconds(expire));
+                        stock = stock(key, num);
+                    }
+                }
+            } catch (Exception e) {
+                logger.error("库存初始化扣减失败 key={}", key, e);
+                throw new IllegalStateException("库存扣减失败: " + key, e);
+            } finally {
+                if (locked) {
+                    redisLock.unlock();
+                }
+            }
+        }
+        return stock;
+    }
 
-	/**
-	 * 加库存
-	 *
-	 * @param key    库存key
-	 * @param expire 过期时间（秒）
-	 * @param num    库存数量
-	 * @return
-	 */
-	public long addStock(String key, Long expire, int num) {
-		boolean hasKey = redisTemplate.hasKey(key);
-		// 判断key是否存在，存在就直接更新
-		if (hasKey) {
-			return redisTemplate.opsForValue().increment(key, num);
-		}
+    public long addStock(String key, int num) {
+        return addStock(key, 3600L, num);
+    }
 
-		Assert.notNull(expire,"初始化库存失败，库存过期时间不能为null");
-		RedisLock redisLock = new RedisLock(redisTemplate, key);
-		try {
-			if (redisLock.tryLock()) {
-				// 获取到锁后再次判断一下是否有key
-				hasKey = redisTemplate.hasKey(key);
-				if (!hasKey) {
-					// 初始化库存
-					redisTemplate.opsForValue().set(key, num, expire, TimeUnit.SECONDS);
-				}
-			}
-		} catch (Exception e) {
-			logger.error(e.getMessage(), e);
-		} finally {
-			redisLock.unlock();
-		}
+    public long addStock(String key, Long expire, int num) {
+        Boolean hasKey = redisTemplate.hasKey(key);
+        if (Boolean.TRUE.equals(hasKey)) {
+            Long val = redisTemplate.opsForValue().increment(key, num);
+            return val != null ? val : getStock(key);
+        }
+        Assert.notNull(expire, "初始化库存失败，库存过期时间不能为null");
+        RedisLock redisLock = new RedisLock(redissonClient, key + ":lock");
+        boolean locked = false;
+        try {
+            locked = redisLock.tryLock(5, TimeUnit.SECONDS);
+            if (locked) {
+                hasKey = redisTemplate.hasKey(key);
+                if (!Boolean.TRUE.equals(hasKey)) {
+                    redisTemplate.opsForValue().set(key, Integer.toString(num), Duration.ofSeconds(expire));
+                } else {
+                    Long val = redisTemplate.opsForValue().increment(key, num);
+                    return val != null ? val : getStock(key);
+                }
+            }
+        } catch (Exception e) {
+            logger.error("加库存失败 key={}", key, e);
+            throw new IllegalStateException("加库存失败: " + key, e);
+        } finally {
+            if (locked) {
+                redisLock.unlock();
+            }
+        }
+        return getStock(key);
+    }
 
-		return num;
-	}
+    public int getStock(String key) {
+        String value = redisTemplate.opsForValue().get(key);
+        return value == null ? -1 : Integer.parseInt(value);
+    }
 
-	/**
-	 * 获取库存
-	 *
-	 * @param key 库存key
-	 * @return -1:不限库存; 大于等于0:剩余库存
-	 */
-	public int getStock(String key) {
-		Integer stock = (Integer) redisTemplate.opsForValue().get(key);
-		return stock == null ? -1 : stock;
-	}
-
-	/**
-	 * 扣库存
-	 *
-	 * @param key 库存key
-	 * @param num 扣减库存数量
-	 * @return 扣减之后剩余的库存【-3:库存未初始化; -2:库存不足; -1:不限库存; 大于等于0:扣减库存之后的剩余库存】
-	 */
-	private Long stock(String key, int num) {
-		// 脚本里的KEYS参数
-		List<String> keys = new ArrayList<>();
-		keys.add(key);
-		// 脚本里的ARGV参数
-		List<String> args = new ArrayList<>();
-		args.add(Integer.toString(num));
-
-		long result = redisTemplate.execute(new RedisCallback<Long>() {
-			@Override
-			public Long doInRedis(RedisConnection connection) throws DataAccessException {
-				Object nativeConnection = connection.getNativeConnection();
-				// 集群模式和单机模式虽然执行脚本的方法一样，但是没有共同的接口，所以只能分开执行
-				// 集群模式
-				if (nativeConnection instanceof JedisCluster) {
-					return (Long) ((JedisCluster) nativeConnection).eval(STOCK_LUA, keys, args);
-				}
-
-				// 单机模式
-				else if (nativeConnection instanceof Jedis) {
-					return (Long) ((Jedis) nativeConnection).eval(STOCK_LUA, keys, args);
-				}
-				return UNINITIALIZED_STOCK;
-			}
-		});
-		return result;
-	}
-
+    private long stock(String key, int num) {
+        Long result = redisTemplate.execute(STOCK_SCRIPT, List.of(key), Integer.toString(num));
+        return result != null ? result : UNINITIALIZED_STOCK;
+    }
 }

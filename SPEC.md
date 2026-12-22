@@ -17,13 +17,18 @@
 
 ```
 test-storageManage/
-├── StockService.java       # 库存服务核心类
-├── StockController.java    # 库存控制器
-├── IStockCallback.java    # 库存回调接口
-├── demo001.java           # 示例代码
-├── README.md              # 项目说明
-├── LICENSE                # 许可证
-└── .gitignore             # Git 忽略配置
+├── pom.xml                 # Spring Boot 4.2.1 Maven 构建与 Enforcer 收敛配置
+├── src/main/java/com/josp/storage/
+│   ├── StockApplication.java   # 启动入口与 RedissonClient 配置
+│   ├── StockService.java       # 库存服务核心类（StringRedisTemplate + Lua + Redisson）
+│   ├── StockController.java    # 库存 REST 控制器
+│   ├── RedisLock.java          # Redisson 分布式锁封装
+│   ├── IStockCallback.java     # 库存初始化回调接口
+│   └── demo001.java            # 示例入口
+├── src/test/java/com/josp/storage/StockServiceTest.java  # 真实 Redis 单元与并发防超卖测试
+├── README.md               # 项目说明
+├── LICENSE                 # 许可证
+└── .gitignore              # Git 忽略配置
 ```
 
 ## 4. 核心功能
@@ -36,7 +41,7 @@ test-storageManage/
 
 ## 5. 验证运行
 
-Java 项目需要编译后运行，需配置 Java 环境。
+本机 Redis（127.0.0.1:6379）运行中执行 `mvn clean verify` 跑测试，或 `mvn spring-boot:run` 启动服务后访问 `/stock`、`/getStock`、`/addStock`。
 
 ## 6. Git 状态
 
