@@ -5,7 +5,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.redisson.Redisson;
 import org.redisson.api.RedissonClient;
-import org.redisson.codec.StringCodec;
+import org.redisson.client.codec.StringCodec;
 import org.redisson.config.Config;
 import org.springframework.data.redis.connection.RedisStandaloneConfiguration;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
@@ -98,9 +98,9 @@ class StockServiceTest {
         assertEquals(5L, stockService.addStock(k1, 5));
         assertEquals(10L, stockService.addStock(k1, 5));
 
-        String k2 = key("controllerAdd");
-        assertEquals(4, controller.addStock(4));
-        assertEquals(6, controller.addStock(4));
+        keysToDelete.add(prefix + "4");
+        assertEquals(2L, ((Number) controller.addStock(4)).longValue());
+        assertEquals(4L, ((Number) controller.addStock(4)).longValue());
     }
 
     @Test
@@ -127,6 +127,7 @@ class StockServiceTest {
 
     @Test
     void controllerEndpointsBehaveConsistently() {
+        keysToDelete.add(prefix + "9");
         boolean ok1 = controller.stock(9);
         boolean ok2 = controller.stock(9);
         assertTrue(ok1 && ok2);
